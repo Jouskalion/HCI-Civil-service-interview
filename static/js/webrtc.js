@@ -1,19 +1,18 @@
-import { $, btn, toast } from './ui.js';
+import { $, btn, showOffline, toast } from './ui.js';
 import { appState } from './state.js';
-import { deviceDialog } from './devices.js';
-import { showOffline, updateMediaStatus } from './rooms.js';
+import { updateMediaStatus } from './media-view.js';
 import { api } from './api.js';
 
-export async function connectCall() {
+export async function connectCall(openDeviceDialog) {
   if (appState.callActive) {
     stopCall();
     await pollPresence();
     return;
   }
-  if (appState.roomData.room.status !== "active")
-    return toast("请等待主考官正式开始面试");
+  if (!appState.roomData?.can_connect)
+    return toast("请在计划时间完成设备自检后进行候考核对，或等待正式开考");
   if (!appState.stream?.getVideoTracks().length || !appState.stream?.getAudioTracks().length) {
-    await deviceDialog();
+    await openDeviceDialog();
     return toast("先完成本地设备检查，再主动连接音视频");
   }
   if (
@@ -123,14 +122,14 @@ export function getPeer(peer) {
 export async function pollPresence() {
   if (appState.pollBusy || !appState.roomId || appState.user?.role === "admin") return;
   appState.pollBusy = true;
-  const rid = appState.roomId;
+  const rid = appState.roomId, client = appState.clientId;
   try {
     const d = await api(`/rooms/${rid}/presence`, "POST", {
       client: appState.clientId,
       media: appState.callActive,
       after: appState.signalCursor,
     });
-    if (appState.roomId !== rid) return;
+    if (appState.clientId !== client) return;
     appState.seenPeers = d.peers;
     appState.pollErrors = 0;
     const live = new Set(
@@ -186,13 +185,16 @@ export async function pollPresence() {
     for (const item of d.signals)
       appState.signalCursor = Math.max(appState.signalCursor, item.id);
   } catch (e) {
+    if (appState.clientId !== client) return;
     appState.pollErrors++;
     if (appState.pollErrors >= 3)
       showOffline(
         new Error("网络连接失败，正在重试。请检查局域网或联系主考官"),
       );
   } finally {
-    appState.pollBusy = false;
-    updateMediaStatus();
+    if (appState.clientId === client) {
+      appState.pollBusy = false;
+      updateMediaStatus();
+    }
   }
 }

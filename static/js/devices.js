@@ -1,7 +1,7 @@
 import { $, btn, closeModal, esc, modal, toast } from './ui.js';
 import { appState } from './state.js';
 import { api } from './api.js';
-import { attachLocal, refreshRoom, updateMediaStatus } from './rooms.js';
+import { attachLocal, updateMediaStatus } from './media-view.js';
 import { pollPresence, stopCall } from './webrtc.js';
 
 export async function deviceDialog() {
@@ -16,7 +16,7 @@ export async function deviceDialog() {
   modal(
     "设备自检与本地预览",
     "此处不会建立音视频通话；画面与声音只在本机检测。",
-    `<div class="device-layout"><div><video id="checkvideo" class="device-video" muted autoplay playsinline></video><p class="muted">请正对镜头，检查光线、取景与着装。建议使用耳机。</p><label class="field">选择摄像头<select id="camera-select"><option value="">默认摄像头</option></select></label>${btn("开启摄像头与麦克风", "start-devices", "primary full")}</div><div><div class="device-row"><b>摄像头 · 目标 1280 × 720</b><small id="camera-check">设备未开启</small></div><div class="device-row"><b>麦克风 · 请正常说一句话</b><div class="meter"><span id="mic-meter"></span></div><small id="mic-check">设备未开启</small></div><div class="device-row"><b>扬声器</b>${btn("播放测试声音", "speaker", "small")}<label class="check"><input id="speaker-heard" type="checkbox">我已听清测试声音</label></div><div class="device-row"><b>网络与安全环境</b><small id="network-check">正在检查…</small></div></div></div><div class="notice">预览画面仅本地显示。实际分辨率可核验；端到端预览延迟尚未专门测量，不把网络往返时间当作预览延迟。</div><details class="device-help"><summary>设备异常？按问题查看处理方法</summary><ol><li><b>权限被拒绝：</b>点击地址栏站点设置，允许摄像头和麦克风，再重试。</li><li><b>设备被占用：</b>关闭其他会议、相机应用或使用设备的网页，再开启。</li><li><b>设备未找到：</b>检查 USB 连接和系统输入设备设置；尝试重新插入。</li><li><b>局域网普通 HTTP：</b>使用运行说明中的可信 HTTPS 地址；本机可用 localhost。</li><li><b>声音没有输入：</b>取消系统静音并选择正确的输入设备；通话中还需检查麦克风开关。</li><li><b>他人听不到或看不到：</b>确认面试已开始、双方都点击连接音视频；必要时重新连接或私密联系主考官。</li></ol></details><div class="inline-error" id="device-error" role="alert"></div><div class="dialog-footer">${btn("关闭，返回房间", "close")}${appState.roomData.room.status === "waiting" ? btn("自检通过，确认就绪", "ready", "primary") : ""}</div>`,
+    `<div class="device-layout"><div><video id="checkvideo" class="device-video" muted autoplay playsinline></video><p class="muted">请正对镜头，检查光线、取景与着装。建议使用耳机。</p><label class="field">选择摄像头<select id="camera-select"><option value="">默认摄像头</option></select></label>${btn("开启摄像头与麦克风", "start-devices", "primary full")}</div><div><div class="device-row"><b>摄像头 · 目标 1280 × 720</b><small id="camera-check">设备未开启</small></div><div class="device-row"><b>麦克风 · 请正常说一句话</b><div class="meter"><span id="mic-meter"></span></div><small id="mic-check">设备未开启</small></div><div class="device-row"><b>扬声器</b>${btn("播放测试声音", "speaker", "small")}<label class="check"><input id="speaker-heard" type="checkbox">我已听清测试声音</label></div><div class="device-row"><b>网络与安全环境</b><small id="network-check">正在检查…</small></div></div></div><div class="notice">预览画面仅本地显示。实际分辨率可核验；端到端预览延迟尚未专门测量，不把网络往返时间当作预览延迟。</div><details class="device-help"><summary>设备异常？按问题查看处理方法</summary><ol><li><b>权限被拒绝：</b>点击地址栏站点设置，允许摄像头和麦克风，再重试。</li><li><b>设备被占用：</b>关闭其他会议、相机应用或使用设备的网页，再开启。</li><li><b>设备未找到：</b>检查 USB 连接和系统输入设备设置；尝试重新插入。</li><li><b>局域网普通 HTTP：</b>使用运行说明中的可信 HTTPS 地址；本机可用 localhost。</li><li><b>声音没有输入：</b>取消系统静音并选择正确的输入设备；通话中还需检查麦克风开关。</li><li><b>他人听不到或看不到：</b>确认双方均已主动连接音视频；结构化候考核对须先完成设备自检；必要时重新连接或私密联系主考官。</li></ol></details><div class="inline-error" id="device-error" role="alert"></div><div class="dialog-footer">${btn("关闭，返回房间", "close")}${appState.roomData.room.status === "waiting" ? btn("自检通过，确认就绪", "ready", "primary") : ""}</div>`,
   );
   attachLocal();
   await enumerateCameras();
@@ -91,7 +91,7 @@ export async function startDevices(deviceId) {
     toast("摄像头需要 localhost 或可信 HTTPS 地址，请查看使用指南");
     return;
   }
-  const captureRoom = appState.roomId;
+  const captureClient = appState.clientId;
   let errors = [];
   if (!appState.stream) appState.stream = new MediaStream();
   try {
@@ -104,7 +104,7 @@ export async function startDevices(deviceId) {
       },
       audio: false,
     });
-    if (appState.roomId !== captureRoom || appState.roomData?.room.status === "ended") {
+    if (appState.clientId !== captureClient || appState.roomData?.room.status === "ended") {
       video.getTracks().forEach((t) => t.stop());
       return;
     }
@@ -126,7 +126,7 @@ export async function startDevices(deviceId) {
   } catch (e) {
     errors.push("摄像头：" + mediaError(e));
   }
-  if (appState.roomId !== captureRoom || !appState.stream || appState.roomData?.room.status === "ended")
+  if (appState.clientId !== captureClient || !appState.stream || appState.roomData?.room.status === "ended")
     return;
   if (!appState.stream.getAudioTracks().some((t) => t.readyState === "live"))
     try {
@@ -134,7 +134,7 @@ export async function startDevices(deviceId) {
         audio: { echoCancellation: true, noiseSuppression: true },
         video: false,
       });
-      if (appState.roomId !== captureRoom || appState.roomData?.room.status === "ended") {
+      if (appState.clientId !== captureClient || appState.roomData?.room.status === "ended") {
         a.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -240,7 +240,7 @@ export async function readyDevices() {
     });
     closeModal();
     toast("设备自检已通过；仍处于候考，尚未通话");
-    await refreshRoom();
+    return true;
   } catch (e) {
     $("#device-error").textContent = e.message;
   }

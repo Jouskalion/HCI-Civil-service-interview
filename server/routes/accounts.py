@@ -43,6 +43,15 @@ def register(app):
             "账号或密码不正确",
             401,
         )
+        previous = d.get("leaving_room")
+        if g.user and isinstance(previous, dict):
+            rid, client = previous.get("id"), previous.get("client")
+            if type(rid) is int and isinstance(client, str):
+                with get_db() as c:
+                    c.execute(
+                        "DELETE FROM presence WHERE user_id=? AND room_id=? AND client_id=?",
+                        (g.user["id"], rid, client),
+                    )
         session.clear()
         session.update(uid=u["id"], csrf=secrets.token_hex(24))
         session.permanent = True

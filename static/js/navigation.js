@@ -1,14 +1,15 @@
 import { $, btn, empty, esc, heading, icon, renderHeader } from './ui.js';
-import { appState } from './state.js';
+import { appState, newClientId } from './state.js';
 import { api } from './api.js';
-import { roomView, roomsView } from './rooms.js';
+import { roomView } from './rooms.js';
+import { roomsView } from './room-list.js';
 import { historyView } from './scoring.js';
 import { guideView } from './account.js';
 import { stopCall } from './webrtc.js';
 
 export async function route() {
   const gen = ++appState.routeGeneration;
-  await leaveRoom();
+  leaveRoom();
   renderHeader();
   const [page, id] = (location.hash.slice(1) || "rooms").split("/");
   $("#main").innerHTML =
@@ -36,21 +37,23 @@ export async function route() {
       roomsView();
     }
   } catch (e) {
+    if (gen !== appState.routeGeneration) return;
     $("#main").innerHTML =
       empty("暂时无法加载", esc(e.message)) +
       btn("重新加载", "reload", "primary");
   }
 }
 
-export async function leaveRoom() {
+export function leaveRoom({ notify = true } = {}) {
   clearInterval(appState.roomTimer);
   clearInterval(appState.presenceTimer);
   clearInterval(appState.clockTimer);
   cancelAnimationFrame(appState.meterRAF);
   const old = appState.roomId;
+  if (old && $("#dialog")?.open) $("#dialog").close();
   appState.roomId = null;
   stopCall();
-  if (old && appState.user?.role !== "admin")
+  if (notify && old && appState.user?.role !== "admin")
     api(`/rooms/${old}/presence`, "POST", {
       client: appState.clientId,
       leave: true,
@@ -65,7 +68,12 @@ export async function leaveRoom() {
   }
   appState.roomData = null;
   appState.hadCall = false;
-  appState.clientId = crypto.randomUUID();
+  appState.clientId = newClientId();
+  appState.speakerPlayed = false;
+  appState.networkOkay = false;
+  appState.micPeak = 0;
+  appState.seenPeers = [];
+  appState.pollErrors = 0;
   appState.signalCursor = 0;
   appState.pollBusy = false;
 }

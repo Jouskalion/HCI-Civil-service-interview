@@ -1,20 +1,12 @@
-from server.validation import RuleError
-from server.security import auth
-from server.security import body
 from datetime import datetime
-from server.room_service import event
-from flask import g
-from db import get_db
-from server.validation import integer
-import json
-from flask import jsonify
-from db import now
-from server.room_service import remaining
-from server.validation import require
-from server.room_service import results
-from server.room_service import room
-from server.validation import text
-import time
+
+from flask import g, jsonify
+
+from db import get_db, now
+from server.room_detail import room_detail
+from server.room_service import event, room
+from server.security import auth, body
+from server.validation import RuleError, integer, require, text
 
 def register(app):
     @app.get("/api/rooms")
@@ -73,6 +65,7 @@ def register(app):
             isinstance(questions, list) and 1 <= len(questions) <= 8,
             "请提供 1 至 8 道题目",
         )
+        require(kind != "group" or len(questions) == 1, "小组面试的三个阶段共用一道讨论题，请填写一道")
         qs = []
         for q in questions:
             require(isinstance(q, dict), "题目格式无效")
@@ -117,118 +110,4 @@ def register(app):
     @app.get("/api/rooms/<int:rid>")
     @auth()
     def detail(rid):
-        r = room(rid)
-        c = get_db()
-        r["seconds_left"] = remaining(r)
-        r["server_time"] = time.time()
-        members = [
-            dict(x)
-            for x in c.execute(
-                "SELECT u.id,u.name,u.role,m.ready,m.raised,m.device_json FROM members m JOIN users u ON u.id=m.user_id WHERE room_id=? ORDER BY u.id",
-                (rid,),
-            )
-        ]
-        for m in members:
-            m["device"] = json.loads(m.pop("device_json"))
-            m["online"] = bool(
-                c.execute(
-                    "SELECT 1 FROM presence WHERE room_id=? AND user_id=? AND seen>?",
-                    (rid, m["id"], time.time() - 20),
-                ).fetchone()
-            )
-        questions = [
-            dict(x)
-            for x in c.execute(
-                "SELECT * FROM questions WHERE room_id=? ORDER BY position", (rid,)
-            )
-        ]
-        if r["status"] == "waiting" and g.user["role"] == "candidate":
-            questions = [
-                {
-                    "id": q["id"],
-                    "title": "面试开始后展示",
-                    "body": "请先检查设备并准备候考。",
-                    "hint": "",
-                    "position": q["position"],
-                }
-                for q in questions
-            ]
-        examiner = g.user["role"] == "examiner"
-        messages = [
-            dict(x)
-            for x in c.execute(
-                "SELECT m.*,u.name FROM messages m LEFT JOIN users u ON u.id=m.user_id WHERE room_id=?"
-                + ("" if examiner else " AND kind!='examiner'")
-                + " ORDER BY m.id DESC LIMIT 100",
-                (rid,),
-            )
-        ][::-1]
-        note = c.execute(
-            "SELECT content FROM notes WHERE room_id=? AND user_id=?",
-            (rid, g.user["id"]),
-        ).fetchone()
-        scores = (
-            [
-                dict(x)
-                for x in c.execute(
-                    "SELECT * FROM scores WHERE room_id=? AND examiner_id=?",
-                    (rid, g.user["id"]),
-                )
-            ]
-            if examiner
-            else []
-        )
-        answers = [
-            dict(x)
-            for x in c.execute(
-                "SELECT a.*,u.name FROM answers a JOIN users u ON u.id=a.user_id WHERE room_id=?"
-                + (" AND user_id=?" if g.user["role"] == "candidate" else ""),
-                (rid, g.user["id"]) if g.user["role"] == "candidate" else (rid,),
-            )
-        ]
-        extensions = [
-            dict(x)
-            for x in c.execute(
-                "SELECT e.*,u.name FROM extensions e JOIN users u ON u.id=e.user_id WHERE room_id=?"
-                + (" AND user_id=?" if g.user["role"] == "candidate" else ""),
-                (rid, g.user["id"]) if g.user["role"] == "candidate" else (rid,),
-            )
-        ]
-        return jsonify(
-            room=r,
-            members=members,
-            questions=questions,
-            messages=messages,
-            note=note[0] if note else "",
-            scores=scores,
-            answers=answers,
-            extensions=extensions,
-            support=(
-                [
-                    dict(x)
-                    for x in c.execute(
-                        "SELECT m.*,s.name sender_name,t.name recipient_name FROM support_messages m JOIN users s ON s.id=m.sender_id JOIN users t ON t.id=m.recipient_id WHERE m.room_id=? AND (m.sender_id=? OR m.recipient_id=?) ORDER BY m.id DESC LIMIT 100",
-                        (rid, g.user["id"], g.user["id"]),
-                    )
-                ][::-1]
-                if g.user["role"] != "admin"
-                else []
-            ),
-            submission_progress=(
-                [
-                    {
-                        "candidate_id": m["id"],
-                        "submitted": c.execute(
-                            "SELECT count(*) FROM scores WHERE room_id=? AND candidate_id=? AND submitted=1",
-                            (rid, m["id"]),
-                        ).fetchone()[0],
-                        "expected": sum(x["role"] == "examiner" for x in members),
-                    }
-                    for m in members
-                    if m["role"] == "candidate"
-                ]
-                if g.user["id"] == r["chief_id"]
-                else []
-            ),
-            results=results(rid) if r["published"] else [],
-        )
+        return jsonify(room_detail(get_db(), room(rid), g.user))

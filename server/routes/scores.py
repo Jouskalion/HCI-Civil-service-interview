@@ -1,20 +1,16 @@
-from server.config import DIMENSIONS
-from flask import Response
-from server.security import auth
-from server.security import body
 import csv
-from flask import g
-from db import get_db
 import io
 import json
-from flask import jsonify
-import math
-from server.room_service import member_candidates
-from db import now
-from server.validation import require
-from server.room_service import results
-from server.room_service import room
-from server.validation import text
+
+from flask import Response, g, jsonify
+
+from db import get_db, now
+from server.config import DIMENSIONS
+from server.room_service import member_candidates, results, room
+from server.scoring import validate_values
+from server.security import auth, body
+from server.validation import require, text
+
 
 def register(app):
     @app.post("/api/rooms/<int:rid>/scores")
@@ -32,16 +28,7 @@ def register(app):
                 cid in [m["id"] for m in member_candidates(rid)], "考生不属于本房间"
             )
             values = d.get("values")
-            require(
-                isinstance(values, list)
-                and len(values) == 6
-                and all(
-                    x is None
-                    or (type(x) in (int, float) and math.isfinite(x) and 0 <= x <= 100)
-                    for x in values
-                ),
-                "六个评分项须为 0 至 100 分或留空",
-            )
+            validate_values(values)
             comment = text(d.get("comment", ""), 2000)
             feedback = d.get("feedback", {})
             require(isinstance(feedback, dict), "评语格式无效")
@@ -115,7 +102,7 @@ def register(app):
                 .fetchone()
             ):
                 continue
-            out.append({"room": dict(r), "results": results(r["id"])})
+            out.append({"room": dict(r), "results": results(r["id"], g.user)})
         return jsonify(items=out)
 
 
@@ -135,7 +122,7 @@ def register(app):
                 else v
             )
 
-        for item in results(rid):
+        for item in results(rid, g.user):
             w.writerow(
                 [safe(r["title"]), safe(item["name"]), item["total"]]
                 + item["dimensions"]

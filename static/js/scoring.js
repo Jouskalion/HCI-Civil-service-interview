@@ -1,8 +1,9 @@
 import { $, btn, date, empty, esc, heading, kindNames, toast } from './ui.js';
 import { appState } from './state.js';
-import { readDraft, removeDraft } from './drafts.js';
+import { draftKey, readDraft, saveDraft, syncDraft } from './drafts.js';
 import { api } from './api.js';
-import { refreshRoom } from './rooms.js';
+
+const finalizing = new Set();
 
 export const feedbackFields = [
   ["evidence", "表现证据", "例如：回答中先核实办理环节，再给出具体分流方案。"],
@@ -19,23 +20,48 @@ export const rubricExamples = [
   "观察仪态和回应态度；例如自然得体、尊重提问、保持礼貌。",
 ];
 
+function scoreTotal(values) {
+  if (!values.length || values.some((value) => !Number.isFinite(value))) return "—";
+  return (values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(1);
+}
+
+function scoreInput(form) {
+  return {
+    values: appState.dimensions.map((_, i) => {
+      const value = form.elements["s" + i].value;
+      return value === "" ? null : Number(value);
+    }),
+    comment: form.elements.comment.value,
+    feedback: Object.fromEntries(feedbackFields.map(([key]) => [key, form.elements[key].value])),
+  };
+}
+
+export function scoreEdited(form) {
+  const entry = scoreInput(form);
+  saveDraft("score-" + appState.selectedCandidate, entry);
+  $("#score-save-status").textContent = "本浏览器草稿已保留，请点击暂存同步到服务器";
+  $("#score-total").textContent = scoreTotal(entry.values);
+  updateScoreProgress();
+}
+
 export function renderScore() {
   let s = appState.roomData.scores.find((x) => x.candidate_id === appState.selectedCandidate);
-  const draft = readDraft("score-" + appState.selectedCandidate);
+  const type = "score-" + appState.selectedCandidate;
+  const draft = readDraft(type);
   if (draft && !s?.submitted && !appState.roomData.room.published)
     s = {
       values_json: JSON.stringify(draft.values),
       comment: draft.comment || "",
       feedback_json: JSON.stringify(draft.feedback || {}),
     };
-  const values = s ? JSON.parse(s.values_json) : Array(6).fill(null),
+  const values = s ? JSON.parse(s.values_json) : appState.dimensions.map(() => null),
     feedback = JSON.parse(s?.feedback_json || "{}"),
     locked =
-      s?.submitted ||
+      finalizing.has(draftKey(type)) || s?.submitted ||
       appState.roomData.room.published ||
       appState.roomData.room.status === "waiting";
   $("#score-form-container").innerHTML =
-    `<div id="score-progress" class="score-progress"></div><details class="rubric"><summary>查看六维观察要点与示例</summary><p class="muted">课程练习参考，非官方招录标准。六维各 0–100 分，权重相同。</p>${appState.dimensions.map((name, i) => `<p><b>${esc(name)}</b><br>${rubricExamples[i]}</p>`).join("")}</details><form id="score-form">${appState.dimensions.map((name, i) => `<label class="score-row">${name}<input name="s${i}" aria-label="${name}" type="number" min="0" max="100" step="0.5" value="${values[i] ?? ""}" ${locked ? "disabled" : ""}></label>`).join("")}<div class="score-total"><span>六维等权均分</span><strong id="score-total">${values.every((x) => x !== null) ? (values.reduce((a, b) => a + b, 0) / 6).toFixed(1) : "—"}</strong></div>${feedbackFields.map(([key, label, example]) => `<label class="field">${label}<textarea name="${key}" rows="2" placeholder="${example}" maxlength="600" ${locked ? "disabled" : ""}>${esc(feedback[key] || "")}</textarea></label>`).join("")}${s?.comment && !Object.values(feedback).some(Boolean) ? `<details><summary>原有评语（保留）</summary><p>${esc(s.comment)}</p></details>` : ""}<input type="hidden" name="comment" value="${esc(s?.comment || "")}"><div class="inline-error" role="alert"></div>${locked ? `<span class="badge ${s?.submitted ? "active" : "waiting"}">${s?.submitted ? "已提交评分" : "正式开始后可填写评分"}</span>` : `${btn("暂存评分", "save-score", "full", 'type="button"')}${btn("提交最终评分", "submit-score", "primary full", 'type="button" style="margin-top:10px"')}`}<p id="score-save-status" class="muted">${draft ? "已恢复本浏览器的未暂存草稿" : s ? "已从服务器读取保存内容" : "输入会保留为本浏览器草稿，请点击暂存同步"}</p><p class="muted">结束后才能最终提交；提交后锁定。新评语的三项内容各至少 6 字。</p></form>`;
+    `<div id="score-progress" class="score-progress"></div><details class="rubric"><summary>查看六维观察要点与示例</summary><p class="muted">课程练习参考，非官方招录标准。六维各 0–100 分，权重相同。</p>${appState.dimensions.map((name, i) => `<p><b>${esc(name)}</b><br>${esc(rubricExamples[i] || "")}</p>`).join("")}</details><form id="score-form">${appState.dimensions.map((name, i) => `<label class="score-row">${name}<input name="s${i}" aria-label="${name}" type="number" min="0" max="100" step="0.5" value="${values[i] ?? ""}" ${locked ? "disabled" : ""}></label>`).join("")}<div class="score-total"><span>六维等权均分</span><strong id="score-total">${scoreTotal(values)}</strong></div>${feedbackFields.map(([key, label, example]) => `<label class="field">${label}<textarea name="${key}" rows="2" placeholder="${example}" maxlength="600" ${locked ? "disabled" : ""}>${esc(feedback[key] || "")}</textarea></label>`).join("")}${s?.comment && !Object.values(feedback).some(Boolean) ? `<details><summary>原有评语（保留）</summary><p>${esc(s.comment)}</p></details>` : ""}<input type="hidden" name="comment" value="${esc(s?.comment || "")}"><div class="inline-error" role="alert"></div>${locked ? `<span class="badge ${s?.submitted ? "active" : "waiting"}">${s?.submitted ? "已提交评分" : finalizing.has(draftKey(type)) ? "正在提交最终评分" : "正式开始后可填写评分"}</span>` : `${btn("暂存评分", "save-score", "full", 'type="button"')}${btn("提交最终评分", "submit-score", "primary full", 'type="button" style="margin-top:10px"')}`}<p id="score-save-status" class="muted">${draft ? "已恢复本浏览器的未暂存草稿" : s ? "已从服务器读取保存内容" : "输入会保留为本浏览器草稿，请点击暂存同步"}</p><p class="muted">结束后才能最终提交；提交后锁定。新评语的三项内容各至少 6 字。</p></form>`;
   updateScoreProgress();
 }
 
@@ -54,32 +80,44 @@ export function updateScoreProgress() {
     (x) => x.candidate_id === appState.selectedCandidate,
   );
   $("#score-progress").textContent =
-    `本人已提交 ${submitted}/${count} 位 · 当前分值 ${filled}/6 · 结构化评语 ${comments}/3${progress ? ` · 本考生已收齐 ${progress.submitted}/${progress.expected} 份评分` : ""}`;
+    `本人已提交 ${submitted}/${count} 位 · 当前分值 ${filled}/${appState.dimensions.length} · 结构化评语 ${comments}/${feedbackFields.length}${progress ? ` · 本考生已收齐 ${progress.submitted}/${progress.expected} 份评分` : ""}`;
 }
 
 export async function saveScore(submit) {
-  const f = $("#score-form"),
-    data = new FormData(f),
-    values = appState.dimensions.map((_, i) =>
-      data.get("s" + i) === "" ? null : Number(data.get("s" + i)),
-    );
-  try {
-    await api(`/rooms/${appState.roomId}/scores`, "POST", {
-      candidate_id: appState.selectedCandidate,
-      values,
-      comment: data.get("comment"),
-      feedback: Object.fromEntries(
-        feedbackFields.map(([key]) => [key, data.get(key)]),
-      ),
-      submit,
-    });
-    removeDraft("score-" + appState.selectedCandidate);
-    toast(submit ? "评分已提交并锁定" : "评分已暂存");
-    await refreshRoom();
-    renderScore();
-  } catch (e) {
-    f.querySelector(".inline-error").textContent = e.message;
+  const form = $("#score-form");
+  const candidate = appState.selectedCandidate;
+  const client = appState.clientId;
+  const entry = scoreInput(form);
+  const type = "score-" + candidate;
+  const key = draftKey(type);
+  if (finalizing.has(key)) return;
+  if (submit) {
+    finalizing.add(key);
+    for (const field of form.elements) field.disabled = true;
   }
+  try {
+    await syncDraft(type, entry, () => api(`/rooms/${appState.roomId}/scores`, "POST", {
+      candidate_id: candidate, ...entry, submit,
+    }));
+    if (appState.clientId !== client) return;
+    toast(submit ? "评分已提交并锁定" : "评分已暂存");
+    return { client, candidate, submit };
+  } catch (error) {
+    if (client === appState.clientId && candidate === appState.selectedCandidate) {
+      if (submit) {
+        finalizing.delete(key);
+        renderScore();
+      }
+      $("#score-form .inline-error").textContent = error.message;
+    }
+  } finally {
+    if (submit) finalizing.delete(key);
+  }
+}
+
+export function showSavedScore(saved) {
+  if (saved.client !== appState.clientId || saved.candidate !== appState.selectedCandidate) return;
+  if (saved.submit || !readDraft("score-" + saved.candidate)) renderScore();
 }
 
 export function resultCards(items) {
