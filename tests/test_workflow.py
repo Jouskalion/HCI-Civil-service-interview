@@ -517,6 +517,116 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(r.json["user"]["role"], "candidate")
         self.assertEqual(c.get("/api/rooms").json["items"], [])
 
+    def test_questions_follow_the_chiefs_progress(self):
+        all_questions = self.get("chief", "/rooms/1").json["questions"]
+        first, second = all_questions
+        self.start()
+        for name in ("candidate", "examiner", "admin"):
+            detail = self.get(name, "/rooms/1").json
+            with self.subTest(role=name):
+                self.assertEqual(detail["question_count"], 2)
+                self.assertEqual(detail["questions"], [first] if name == "candidate" else all_questions)
+
+        self.control("pause")
+        self.assertEqual(self.get("candidate", "/rooms/1").json["questions"], [first])
+        self.control("resume")
+        self.assertEqual(self.control("next").status_code, 200)
+        self.assertEqual(self.get("candidate", "/rooms/1").json["questions"], [first, second])
+
+    def test_ending_early_keeps_unshown_questions_private(self):
+        self.start()
+        self.control("end")
+        candidate = self.get("candidate", "/rooms/1").json
+        self.assertEqual(candidate["question_count"], 2)
+        self.assertEqual(len(candidate["questions"]), 1)
+        self.assertEqual(len(self.get("chief", "/rooms/1").json["questions"]), 2)
+
+    def test_group_task_limit_preserves_existing_material(self):
+        from db import get_db
+
+        questions = [{"title": "讨论任务", "body": "为社区服务分配资源"},
+                     {"title": "补充材料", "body": "考虑服务站的开放时间"}]
+        group = dict(title="社区服务", kind="group", duration=600, candidates=[1, 2],
+                     chief_id=4, examiners=[4], questions=questions)
+        self.assertEqual(self.post("admin", "/rooms", group).status_code, 400)
+        self.assertEqual(self.post("admin", "/rooms", {**group, "questions": questions[:1]}).status_code, 201)
+        # Simulate an earlier version's valid two-question group room.
+        with self.app.app_context():
+            db = get_db()
+            with db:
+                db.execute(
+                    "INSERT INTO questions(room_id,position,title,body,hint) VALUES (2,1,?,?,?)",
+                    ("补充材料", "考虑服务站的开放时间", "关注夜间服务"),
+                )
+        self.start(2)
+        for phase in range(3):
+            view = self.get("candidate2", "/rooms/2").json
+            self.assertEqual(view["room"]["phase"], phase)
+            self.assertEqual(view["questions"][1]["body"], "考虑服务站的开放时间")
+            if phase < 2:
+                self.assertEqual(self.control("next", 2).status_code, 200)
+
+    def test_account_switch_only_releases_this_client_after_success(self):
+        path = "/rooms/1/presence"
+        active_client, other_client = "switching-client-1", "other-client-tab-2"
+        for client in (active_client, other_client):
+            self.assertEqual(self.post("candidate", path, {"client": client}).status_code, 200)
+
+        def visible_clients():
+            response = self.post("chief", path, {"client": "chief-observer-001"})
+            return {peer["client_id"] for peer in response.json["peers"]}
+
+        payload = {"username": "examiner", "password": "wrong",
+                   "leaving_room": {"id": 1, "client": active_client}}
+        self.assertEqual(self.post("candidate", "/login", payload).status_code, 401)
+        self.assertEqual(self.get("candidate", "/session").json["user"]["username"], "candidate")
+        self.assertEqual(visible_clients(), {active_client, other_client})
+        payload["password"] = "Demo2026!"
+        self.assertEqual(self.post("candidate", "/login", payload).status_code, 200)
+        self.assertEqual(self.get("candidate", "/session").json["user"]["username"], "examiner")
+        self.assertEqual(visible_clients(), {other_client})
+
+    def test_structured_identity_check_needs_devices_and_two_opt_ins(self):
+        path = "/rooms/1"
+        devices = dict(mode="devices", camera=True, microphone=True, speaker=True,
+                       network=True, width=1280, height=720)
+        a, b = "candidate-media-01", "chief-media-0001"
+        signal = {"sender": a, "receiver": b, "payload": {"type": "offer", "sdp": "v=0"}}
+        self.ready("candidate")
+        self.assertFalse(self.get("candidate", path).json["can_connect"])
+        self.assertEqual(self.post("candidate", path + "/presence", {"client": a, "media": True}).status_code, 409)
+        for user in ("candidate", "chief"):
+            self.assertEqual(self.post(user, path + "/ready", devices).status_code, 200)
+            self.assertTrue(self.get(user, path).json["can_connect"])
+        self.assertEqual(self.post("candidate", path + "/presence", {"client": a, "media": True}).status_code, 200)
+        self.assertEqual(self.post("candidate", path + "/signal", signal).status_code, 409)
+        self.assertEqual(self.post("chief", path + "/presence", {"client": b, "media": True}).status_code, 200)
+        self.assertEqual(self.post("candidate", path + "/signal", signal).status_code, 200)
+        view = self.get("candidate", path).json
+        self.assertIsNone(view["room"]["deadline"])
+        self.assertEqual(view["room"]["status"], "waiting")
+        self.assertTrue(all(q["hint"] == "" for q in view["questions"]))
+        self.ready("chief")
+        self.assertEqual(self.post("candidate", path + "/signal", signal).status_code, 409)
+        self.assertFalse(self.get("admin", path).json["can_connect"])
+        self.post("candidate", "/rooms/2/ready", devices)
+        self.assertFalse(self.get("candidate", "/rooms/2").json["can_connect"])
+
+    def test_waiting_media_observes_scheduled_time(self):
+        from datetime import datetime, timedelta, timezone
+
+        group = dict(title="预约核对", kind="structured", duration=600, candidates=[1],
+                     chief_id=4, examiners=[4], questions=[{"body": "社区服务"}],
+                     scheduled=(datetime.now(timezone.utc) + timedelta(days=1)).isoformat())
+        rid = self.post("admin", "/rooms", group).json["id"]
+        path = f"/rooms/{rid}"
+        devices = dict(mode="devices", camera=True, microphone=True, speaker=True,
+                       network=True, width=1280, height=720)
+        self.assertEqual(self.post("candidate", path + "/ready", devices).status_code, 200)
+        self.assertFalse(self.get("candidate", path).json["can_connect"])
+        self.assertEqual(self.post("candidate", path + "/presence",
+                                   {"client": "scheduled-client-01", "media": True}).status_code, 409)
+
     def test_https_certificate_chain_and_host(self):
         import ssl, threading, urllib.request
         import lan

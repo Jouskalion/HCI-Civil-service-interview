@@ -62,22 +62,19 @@ def register(app):
     @app.post("/api/rooms/<int:rid>/answer")
     @auth("candidate")
     def answer(rid):
-        r = room(rid)
-        active(r)
-        require(remaining(r) > 0, "答题时间已到，请联系主考官")
         d = body()
         value = text(d.get("content", ""), 10000)
         require(value, "请填写作答要点")
-        q = (
-            get_db()
-            .execute(
+        with get_db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            r = room(rid)
+            active(r)
+            require(remaining(r) > 0, "答题时间已到，请联系主考官")
+            q = c.execute(
                 "SELECT id FROM questions WHERE room_id=? AND position=?",
                 (rid, r["current_question"]),
-            )
-            .fetchone()
-        )
-        require(q and q["id"] == d.get("question_id"), "题目已切换，请刷新", 409)
-        with get_db() as c:
+            ).fetchone()
+            require(q and q["id"] == d.get("question_id"), "题目已切换，请刷新", 409)
             c.execute(
                 "INSERT INTO answers VALUES (?,?,?,?,?) ON CONFLICT(room_id,user_id,question_id) DO UPDATE SET content=excluded.content,submitted=excluded.submitted",
                 (rid, g.user["id"], q["id"], value, now()),

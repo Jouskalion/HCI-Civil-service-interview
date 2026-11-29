@@ -1,105 +1,11 @@
-import { $, badge, btn, date, empty, esc, heading, icon, kindNames, modal, phases, roleNames, statusNames, timeText } from './ui.js';
+import { $, badge, btn, date, esc, icon, kindNames, modal, roleNames, showOffline, timeText } from './ui.js';
 import { appState } from './state.js';
 import { api } from './api.js';
 import { pollPresence, stopCall } from './webrtc.js';
 import { renderScore, resultCards, updateScoreProgress } from './scoring.js';
+import { attachLocal, updateMediaStatus } from './media-view.js';
+import { renderQuestions, updateAnswerControls } from './questions.js';
 import { readDraft } from './drafts.js';
-
-export function roomsView() {
-  $("#main").innerHTML =
-    heading(
-      appState.user.role === "candidate" ? "我的面试房间" : "面试房间管理",
-      "按计划参加练习，清晰掌握候考、面试与归档进度。",
-      appState.user.role === "admin"
-        ? btn(icon("plus") + " 创建面试房间", "create", "primary")
-        : btn(icon("help") + " 练习指南", "guide"),
-    ) +
-    `<section class="hero"><div><span class="eyebrow">A CALM START. A CONFIDENT ANSWER.</span><h2>准备充分，表达更从容</h2><p>进入候考房间后先检查设备。正式面试由主考官开始，音视频连接需要你主动开启。</p></div><div class="flow"><span><b>01</b> 进入候考</span>→<span><b>02</b> 设备自检</span>→<span><b>03</b> 正式面试</span></div></section><div class="stats">${[
-      ["全部房间", appState.rooms.length, "已分配的模拟场次"],
-      [
-        "待开始",
-        appState.rooms.filter((x) => x.status === "waiting").length,
-        "提前检查设备与环境",
-      ],
-      [
-        "进行中",
-        appState.rooms.filter((x) => x.status === "active").length,
-        "按主考官指引参与",
-      ],
-      [
-        "已结束",
-        appState.rooms.filter((x) => x.status === "ended").length,
-        "归档后查看成绩反馈",
-      ],
-    ]
-      .map(
-        ([a, b, c]) =>
-          `<div class="stat"><span>${a}</span><strong>${b}</strong><small>${c}</small></div>`,
-      )
-      .join("")}</div><section class="panel"><div class="tabs">${[
-      ["all", "全部场次"],
-      ["structured", "结构化面试"],
-      ["group", "无领导小组"],
-    ]
-      .map(
-        ([a, b]) =>
-          `<button class="${appState.roomFilter === a ? "active" : ""}" data-act="filter" data-value="${a}">${b}</button>`,
-      )
-      .join(
-        "",
-      )}</div><div class="toolbar"><input id="room-search" aria-label="搜索房间" placeholder="搜索房间名称或编号"><span class="spacer"></span><label>房间状态<select id="status-filter"><option value="all">全部状态</option>${Object.entries(
-      statusNames,
-    )
-      .map(([k, v]) => `<option value="${k}">${v}</option>`)
-      .join(
-        "",
-      )}</select></label>${btn(icon("refresh") + " 刷新", "reload", "small")}</div><div id="room-table"></div></section><div class="notice" style="margin-top:22px">预置场次与历史成绩均为教学模拟数据。新建正式音视频练习房间默认要求设备自检，也可明确选择文字演练模式。</div>`;
-  roomTable();
-}
-
-export function roomTable() {
-  const q = ($("#room-search")?.value || "").toLowerCase(),
-    s = $("#status-filter")?.value || "all",
-    rs = appState.rooms.filter(
-      (r) =>
-        (appState.roomFilter === "all" || r.kind === appState.roomFilter) &&
-        (s === "all" || r.status === s) &&
-        (r.title + "RM" + String(r.id).padStart(4, "0"))
-          .toLowerCase()
-          .includes(q),
-    );
-  $("#room-table").innerHTML = rs.length
-    ? `<div class="table-wrap"><table><thead><tr><th>面试房间</th><th>面试形式</th><th>主考官</th><th>计划时间</th><th>时长 / 考生</th><th>状态</th><th>操作</th></tr></thead><tbody>${rs.map((r) => `<tr><td><strong>${esc(r.title)}</strong><small>RM${String(r.id).padStart(4, "0")}</small></td><td>${badge(r.kind)}</td><td>${esc(r.chief)}</td><td>${date(r.scheduled)}</td><td>${r.duration / 60} 分钟 · ${r.candidate_count} 人</td><td>${badge(r.status)}</td><td>${btn(r.status === "waiting" ? "进入候考房间" : r.status === "active" ? "进入面试房间" : r.published ? "查看成绩" : "评分与归档", "enter", r.status === "waiting" ? "primary small" : "small", `data-id="${r.id}"`)}</td></tr>`).join("")}</tbody></table></div>`
-    : empty("暂无符合条件的房间", "调整筛选条件，或请管理员安排新的练习场次。");
-}
-
-export async function createDialog() {
-  const { items } = await api("/users");
-  modal(
-    "创建面试房间",
-    "分配参与者、题目与主考官，建立独立练习场次",
-    `<form id="create-form"><div class="form-grid"><label class="field">房间名称<input name="title" required maxlength="80" placeholder="例如：综合能力结构化练习"></label><label class="field">面试形式<select name="kind"><option value="structured">结构化面试（1 位考生）</option><option value="group">无领导小组（2–6 位考生）</option></select></label><label class="field">计划开始时间<input type="datetime-local" name="scheduled" required value="${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}"></label><label class="field">总时长（分钟）<input name="duration" type="number" value="20" min="1" max="120" required></label></div><label class="field">考生</label><div class="checks">${items
-      .filter((x) => x.role === "candidate")
-      .map(
-        (x) =>
-          `<label><input type="checkbox" name="candidates" value="${x.id}"> ${esc(x.name)}</label>`,
-      )
-      .join(
-        "",
-      )}</div><label class="field">考官（1–3 位，须包含主考官）</label><div class="checks">${items
-      .filter((x) => x.role === "examiner")
-      .map(
-        (x) =>
-          `<label><input type="checkbox" name="examiners" value="${x.id}" checked> ${esc(x.name)}</label>`,
-      )
-      .join("")}</div><label class="field">主考官<select name="chief_id">${items
-      .filter((x) => x.role === "examiner")
-      .map((x) => `<option value="${x.id}">${esc(x.name)}</option>`)
-      .join(
-        "",
-      )}</select></label><label class="field">题目（每行一道，最多 8 道）<textarea name="questions" required>群众反映办事流程复杂，你会如何提出改进建议？</textarea></label><label class="field">练习提示（可选）<input name="hint" maxlength="1000" value="先分析问题，再提出具体措施，最后说明如何验证改进效果。"></label><label class="check"><input name="allow_text" type="checkbox">允许文字演练（无需摄像头，明确标记设备未验证）</label><div class="inline-error" role="alert"></div><div class="dialog-footer"><button class="btn primary">创建并分配</button></div></form>`,
-  );
-}
 
 export async function roomView(rid, gen) {
   const d = await api("/rooms/" + rid);
@@ -129,22 +35,23 @@ export async function roomView(rid, gen) {
   appState.roomTimer = setInterval(() => refreshRoom().catch(showOffline), 3000);
   if (!isAdmin) {
     await pollPresence();
+    if (gen !== appState.routeGeneration) return;
     appState.presenceTimer = setInterval(() => pollPresence(), 1500);
   }
   appState.clockTimer = setInterval(updateClock, 500);
 }
 
-export function showOffline(e) {
-  if ($("#connection-warning"))
-    $("#connection-warning").innerHTML =
-      `<div class="notice danger">连接暂时中断：${esc(e.message)}。${btn("重新连接", "refresh-room", "small")} 已输入的内容仍保留在页面。</div>`;
-}
+let refreshSequence = 0;
+let lastApplied = 0;
 
 export async function refreshRoom() {
   if (!appState.roomId) return;
-  const rid = appState.roomId,
-    d = await api("/rooms/" + rid);
-  if (appState.roomId !== rid) return;
+  const client = appState.clientId;
+  const sequence = ++refreshSequence;
+  const d = await api("/rooms/" + appState.roomId);
+  if (client !== appState.clientId || sequence < lastApplied ||
+      d.room.version < appState.roomData.room.version) return;
+  lastApplied = sequence;
   appState.roomData = d;
   updateRoom(d);
   $("#connection-warning").innerHTML = "";
@@ -170,19 +77,20 @@ export function updateRoom(d, initial = false) {
           : "全场剩余时间";
   $("#room-notice").innerHTML =
     r.status === "waiting"
-      ? `<div class="notice">${appState.user.role === "admin" ? "管理监控视角：房间尚未开始。请查看参与者的准备状态，开始面试由主考官操作。" : "已进入候考房间，尚未开始面试。请完成设备自检并确认就绪，等待主考官宣布开始。"}${r.allow_text ? " 本场允许明确标记的文字演练。" : ""}</div>`
+      ? `<div class="notice">${appState.user.role === "admin" ? "管理监控视角：房间尚未开始。请查看参与者的准备状态，开始面试由主考官操作。" : "已进入候考房间，尚未开始面试。请完成设备自检并确认就绪，等待主考官宣布开始。"}${r.kind === "structured" && appState.user.role !== "admin" ? " 到计划时间并自检通过后，双方可主动连线核对身份。" : ""}${r.allow_text ? " 本场允许明确标记的文字演练。" : ""}</div>`
       : r.status === "ended"
         ? `<div class="notice">面试已结束，音视频连接已关闭。${r.published ? "成绩已归档，可查看反馈。" : "等待考官提交评分与主考官归档。"}</div>`
         : `<div class="notice ${r.paused ? "warning" : ""}">正式面试${r.paused ? "已暂停" : "进行中"}。${r.allow_text ? "本场允许文字演练；设备是否验证见成员状态。" : "请主动连接音视频，确保考官能听到你的表达。"}</div>`;
-  if (r.status !== "active" && appState.callActive) stopCall();
+  if (!d.can_connect && appState.callActive) stopCall();
   if (r.status === "ended" && appState.stream) {
     appState.stream.getTracks().forEach((t) => t.stop());
     appState.stream = null;
     attachLocal();
   }
   if ($("#connect-btn")) {
-    $("#connect-btn").disabled = r.status !== "active";
-    $("#connect-btn").textContent = appState.callActive ? "断开音视频" : "连接音视频";
+    $("#connect-btn").disabled = !d.can_connect;
+    $("#connect-btn").textContent = appState.callActive ? "断开音视频" :
+      r.status === "waiting" && r.kind === "structured" ? "连接音视频核对身份" : "连接音视频";
   }
   const mk = JSON.stringify(d.members);
   if (mk !== appState.membersKey) {
@@ -213,30 +121,7 @@ export function updateRoom(d, initial = false) {
     r.status === "waiting" && appState.user.role !== "admin"
       ? `${btn("设备自检并就绪", "devices", "primary full")}${r.allow_text ? btn("仅文字演练就绪", "text-ready", "ghost full small") : ""}`
       : "";
-  const q = d.questions[r.current_question] || d.questions[0],
-    qkey = JSON.stringify([r.status, r.current_question, r.phase, q]);
-  if (qkey !== appState.questionKey) {
-    appState.questionKey = qkey;
-    $("#question-progress").textContent =
-      r.kind === "group"
-        ? "按阶段推进讨论"
-        : `第 ${r.current_question + 1} / ${d.questions.length} 题 · 全场共用倒计时`;
-    $("#question").innerHTML = `<h3>${esc(q?.title)}</h3>${esc(q?.body)}`;
-    $("#hint").textContent = q?.hint || "本题未设置提示。";
-    $("#hint").classList.add("hidden");
-    $("#stages").innerHTML =
-      r.kind === "group"
-        ? `<div class="stage">${phases.map((x, i) => `<span class="${i === r.phase ? "on" : ""}">${i + 1} ${x}</span>`).join("")}</div>`
-        : "";
-    $("#question-actions").innerHTML =
-      isCandidate && r.status === "active"
-        ? btn("答题提示", "hint", "ghost small")
-        : "";
-    $("#candidate-actions").innerHTML =
-      isCandidate && r.status === "active"
-        ? `${btn("提交作答要点", "answer", "primary")}<div>${r.kind === "group" ? btn(icon("hand") + " 举手 / 放下", "hand", "small") : ""} ${btn("申请延时", "extension", "small")}</div>`
-        : "";
-  }
+  renderQuestions(d, isCandidate);
   $("#control-buttons").innerHTML = isChief
     ? `<div class="checks">${r.status === "waiting" ? btn("正式开始面试", "start", "primary full") : r.status === "active" ? `${btn(r.paused ? "恢复计时" : "暂停计时", r.paused ? "resume" : "pause", "full")}${btn(r.kind === "group" ? "推进下一阶段" : "展示下一题", "next", "full")}${btn("结束面试", "end", "danger full")}` : !r.published ? btn("归档并公布成绩", "publish", "primary full") : '<span class="badge active">已归档</span>'}</div>`
     : `<p class="muted">${r.status === "waiting" ? "等待主考官宣布开始。" : r.status === "active" ? "计时、题目和阶段由主考官统一控制。" : "等待评分归档，或前往历史成绩查看反馈。"}</p>`;
@@ -278,9 +163,13 @@ export function updateRoom(d, initial = false) {
   updatePreparation(d);
   updateMediaStatus();
   updateSupport();
-  if (isExam && (initial || appState.scorePhase !== r.status + ":" + r.published)) {
-    appState.scorePhase = r.status + ":" + r.published;
-    renderScore();
+  if (isExam) {
+    const submitted = d.scores.find((score) => score.candidate_id === appState.selectedCandidate)?.submitted;
+    const scorePhase = [r.status, r.published, Boolean(submitted)].join(":");
+    if (initial || appState.scorePhase !== scorePhase) {
+      appState.scorePhase = scorePhase;
+      renderScore();
+    }
   }
   updateScoreProgress();
   if ($("#message-form")) $("#message-form button").disabled = !!r.published;
@@ -289,6 +178,7 @@ export function updateRoom(d, initial = false) {
 export function updateClock() {
   if (!appState.roomData || !$("#clock")) return;
   const r = appState.roomData.room;
+  updateAnswerControls();
   $("#clock").classList.toggle("waiting-clock", r.status === "waiting");
   $("#clock").textContent = timeText(
     r.status === "active" && !r.paused
@@ -306,16 +196,6 @@ export function renderTiles(d) {
     )
     .join("");
   attachLocal();
-}
-
-export function attachLocal() {
-  for (const v of document.querySelectorAll(
-    `[data-tile="${appState.user?.id}"] video,#checkvideo`,
-  )) {
-    v.srcObject = appState.stream;
-    v.muted = true;
-    if (appState.stream) v.play().catch(() => {});
-  }
 }
 
 export function arrangeWorkspace() {
@@ -460,43 +340,4 @@ export function updateSupport() {
       .join("") ||
     '<p class="muted">尚无私密消息。公共讨论和考官内部频道不会显示这里的内容。</p>';
   el.scrollTop = el.scrollHeight;
-}
-
-export function updateMediaStatus() {
-  const el = $("#media-status");
-  if (!el) return;
-  const live = appState.stream?.getTracks().filter((t) => t.readyState === "live") || [],
-    connected = [...appState.peers.values()].filter(
-      (p) => p.pc.connectionState === "connected",
-    ).length,
-    failed = [...appState.peers.values()].some((p) =>
-      ["failed", "disconnected"].includes(p.pc.connectionState),
-    );
-  let label =
-    appState.roomData?.room.status === "ended"
-      ? "面试已结束 · 设备已释放"
-      : !appState.callActive
-        ? live.length
-          ? appState.hadCall
-            ? "已断开通话 · 仅本地预览，未向他人发送"
-            : "仅本地预览 · 未向他人发送音视频"
-          : "设备未开启 · 未向他人发送音视频"
-        : connected
-          ? `通话已连接 ${connected} 人 · ${live.some((t) => t.kind === "audio" && t.enabled) ? "麦克风开启" : "麦克风静音"} · ${live.some((t) => t.kind === "video" && t.enabled) ? "摄像头开启" : "摄像头关闭"}`
-          : failed
-            ? "通话连接中断 · 正在尝试恢复"
-            : appState.peers.size
-              ? "正在建立通话连接 · 等待连接成功"
-              : "等待其他参与者连接 · 尚未向他人发送";
-  el.textContent = label;
-  el.className = connected ? "media-state sending" : "media-state local";
-  const own = $(`[data-tile="${appState.user?.id}"] .tile-status`);
-  if (own)
-    own.textContent = connected
-      ? "通话已连接"
-      : appState.callActive
-        ? "等待通话连接"
-        : live.length
-          ? "仅本地预览"
-          : "设备未开启";
 }

@@ -104,3 +104,9 @@ export function closeModal() {
   $("#dialog").close();
   cancelAnimationFrame(appState.meterRAF);
 }
+
+export function showOffline(e) {
+  if ($("#connection-warning"))
+    $("#connection-warning").innerHTML =
+      `<div class="notice danger">连接暂时中断：${esc(e.message)}。${btn("重新连接", "refresh-room", "small")} 已输入的内容仍保留在页面。</div>`;
+}

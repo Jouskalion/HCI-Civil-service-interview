@@ -1,13 +1,24 @@
-import { $, btn, closeModal, empty, esc, modal, toast } from './js/ui.js';
+import { $, btn, closeModal, empty, esc, modal, showOffline, toast } from './js/ui.js';
 import { appState } from './js/state.js';
 import { api } from './js/api.js';
 import { loginDialog, registerDialog } from './js/account.js';
 import { leaveRoom, route } from './js/navigation.js';
-import { createDialog, refreshRoom, roomTable, roomsView, selectWorkspaceTab, showOffline, supportDialog, updateMediaStatus, updateSupport } from './js/rooms.js';
-import { feedbackFields, renderScore, saveScore, updateScoreProgress } from './js/scoring.js';
+import { refreshRoom, selectWorkspaceTab, supportDialog, updateSupport } from './js/rooms.js';
+import { createDialog, roomTable, roomsView } from './js/room-list.js';
+import { updateMediaStatus } from './js/media-view.js';
+import { renderScore, saveScore, scoreEdited, showSavedScore } from './js/scoring.js';
 import { deviceDialog, readyDevices, speakerTest, startDevices, switchCamera } from './js/devices.js';
 import { connectCall, pollPresence, stopCall } from './js/webrtc.js';
-import { removeDraft, saveDraft } from './js/drafts.js';
+import { openAnswerDialog, saveAnswer, updateAnswerControls } from './js/questions.js';
+import { saveDraft, syncDraft } from './js/drafts.js';
+
+async function saveAndRefreshScore(submit) {
+  const saved = await saveScore(submit);
+  if (saved) {
+    await refreshRoom();
+    showSavedScore(saved);
+  }
+}
 
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-act],[data-page]");
@@ -73,7 +84,7 @@ document.addEventListener("click", async (e) => {
         await speakerTest();
         break;
       case "ready":
-        await readyDevices();
+        if (await readyDevices()) await refreshRoom();
         break;
       case "text-ready":
         await api(`/rooms/${appState.roomId}/ready`, "POST", { mode: "text" });
@@ -81,7 +92,7 @@ document.addEventListener("click", async (e) => {
         await refreshRoom();
         break;
       case "connect":
-        await connectCall();
+        await connectCall(deviceDialog);
         break;
       case "switch":
         await switchCamera();
@@ -106,7 +117,7 @@ document.addEventListener("click", async (e) => {
         const active = appState.callActive;
         stopCall();
         await refreshRoom();
-        if (active && appState.roomData.room.status === "active") {
+        if (active && appState.roomData?.can_connect) {
           appState.callActive = true;
           await pollPresence();
         }
@@ -127,24 +138,20 @@ document.addEventListener("click", async (e) => {
         await api(`/rooms/${appState.roomId}/hand`, "POST", {});
         await refreshRoom();
         break;
-      case "save-note":
-        await api(`/rooms/${appState.roomId}/note`, "POST", {
-          content: $("#note").value,
-        });
-        removeDraft("note");
-        $("#note-status").textContent =
-          "已保存 " + new Date().toLocaleTimeString();
-        toast("个人笔记已保存");
-        break;
-      case "answer": {
-        const q = appState.roomData.questions[appState.roomData.room.current_question];
-        modal(
-          "提交作答要点",
-          "口头作答通过音视频进行；这里归档你填写的文字要点。",
-          `<form id="answer-form"><label class="field">${esc(q.title)}<textarea name="content" required maxlength="10000">${esc($("#note").value)}</textarea></label><input name="question_id" type="hidden" value="${q.id}"><div class="inline-error" role="alert"></div><div class="dialog-footer"><button class="btn primary">确认提交</button></div></form>`,
-        );
+      case "save-note": {
+        const note = $("#note");
+        const entry = { content: note.value };
+        const clean = await syncDraft("note", entry, () => api(`/rooms/${appState.roomId}/note`, "POST", entry));
+        if (note.isConnected) {
+          const current = clean && note.value === entry.content;
+          $("#note-status").textContent = current ? "已保存 " + new Date().toLocaleTimeString() : "上一版已保存，新修改仍待同步";
+          toast(current ? "个人笔记已保存" : "上一版已保存，新修改仍待同步");
+        }
         break;
       }
+      case "answer":
+        openAnswerDialog();
+        break;
       case "extension":
         modal(
           "申请延时 60 秒",
@@ -162,7 +169,7 @@ document.addEventListener("click", async (e) => {
         await refreshRoom();
         break;
       case "save-score":
-        await saveScore(false);
+        await saveAndRefreshScore(false);
         break;
       case "submit-score":
         modal(
@@ -174,7 +181,7 @@ document.addEventListener("click", async (e) => {
         break;
       case "confirm-score":
         closeModal();
-        await saveScore(true);
+        await saveAndRefreshScore(true);
         break;
       case "start":
       case "end":
@@ -186,7 +193,7 @@ document.addEventListener("click", async (e) => {
             publish: "归档并公布成绩",
           }[act],
           {
-            start: "此操作将展示题目并启动全场计时。参与者仍需主动连接音视频。",
+            start: "此操作将展示题目并启动全场计时。已连接的候考通话将继续。",
             end: "此操作停止计时和通话，转入评分阶段，不能恢复作答。",
             publish: "所有考官评分齐全后，考生将能够查看本人成绩和评语。",
           }[act],
@@ -235,13 +242,14 @@ document.addEventListener("submit", async (e) => {
         await refreshRoom();
         break;
       case "login-form": {
-        await leaveRoom();
-        const r = await api("/login", "POST", value);
+        const leaving = appState.roomId ? { id: appState.roomId, client: appState.clientId } : null;
+        const r = await api("/login", "POST", { ...value, leaving_room: leaving });
+        leaveRoom({ notify: false });
         appState.user = r.user;
         appState.csrf = r.csrf;
         closeModal();
-        location.hash = "rooms";
-        await route();
+        if (location.hash === "#rooms") await route();
+        else location.hash = "rooms";
         break;
       }
       case "register-form":
@@ -278,13 +286,7 @@ document.addEventListener("submit", async (e) => {
         await refreshRoom();
         break;
       case "answer-form":
-        await api(`/rooms/${appState.roomId}/answer`, "POST", {
-          content: value.content,
-          question_id: Number(value.question_id),
-        });
-        closeModal();
-        toast("答题要点已归档");
-        await refreshRoom();
+        if (await saveAnswer(f, value)) await refreshRoom();
         break;
       case "extension-form":
         await api(`/rooms/${appState.roomId}/extension`, "POST", value);
@@ -299,6 +301,10 @@ document.addEventListener("submit", async (e) => {
     else toast(err.message);
   } finally {
     if (submit) submit.disabled = false;
+    if (f.id === "answer-form") {
+      delete f.dataset.saving;
+      updateAnswerControls();
+    }
   }
 });
 
@@ -308,29 +314,11 @@ document.addEventListener("input", (e) => {
     saveDraft("note", { content: e.target.value });
     $("#note-status").textContent = "浏览器草稿已保留，请点击保存同步";
   }
-  if (e.target.closest("#score-form")) {
-    const vals = appState.dimensions.map(
-      (_, i) => $("#score-form").elements["s" + i].value,
-    );
-    saveDraft("score-" + appState.selectedCandidate, {
-      values: vals.map((x) => (x === "" ? null : Number(x))),
-      comment: $("#score-form").elements.comment.value,
-      feedback: Object.fromEntries(
-        feedbackFields.map(([key]) => [
-          key,
-          $("#score-form").elements[key].value,
-        ]),
-      ),
-    });
-    $("#score-save-status").textContent =
-      "本浏览器草稿已保留，请点击暂存同步到服务器";
-    updateScoreProgress();
-    $("#score-total").textContent = vals.every(
-      (x) => x !== "" && Number.isFinite(Number(x)),
-    )
-      ? (vals.reduce((s, x) => s + Number(x), 0) / 6).toFixed(1)
-      : "—";
-  }
+  const scoreForm = e.target.closest("#score-form");
+  if (scoreForm) scoreEdited(scoreForm);
+  const answerForm = e.target.closest("#answer-form");
+  if (answerForm && e.target.name === "content")
+    saveDraft("answer-" + answerForm.elements.question_id.value, { content: e.target.value });
 });
 
 document.addEventListener("change", async (e) => {

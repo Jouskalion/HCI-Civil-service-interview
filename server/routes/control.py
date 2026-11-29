@@ -20,12 +20,9 @@ def register(app):
     @app.post("/api/rooms/<int:rid>/ready")
     @auth("candidate", "examiner")
     def ready(rid):
-        r = room(rid)
-        require(r["status"] == "waiting", "仅候考阶段可以确认准备", 409)
         d = body()
         mode = d.get("mode")
         require(mode in ("devices", "text"), "请选择设备自检或文字演练")
-        require(mode != "text" or r["allow_text"], "此房间要求完成设备自检")
         if mode == "devices":
             require(
                 d.get("camera") is True
@@ -52,6 +49,12 @@ def register(app):
         }
         allowed["checked_at"] = now()
         with get_db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            r = room(rid)
+            require(r["status"] == "waiting", "仅候考阶段可以确认准备", 409)
+            require(mode != "text" or r["allow_text"], "此房间要求完成设备自检")
+            if mode == "text":
+                c.execute("UPDATE presence SET media=0 WHERE room_id=? AND user_id=?", (rid, g.user["id"]))
             c.execute(
                 "UPDATE members SET ready=1,device_json=? WHERE room_id=? AND user_id=?",
                 (json.dumps(allowed), rid, g.user["id"]),
@@ -104,7 +107,7 @@ def register(app):
                     "UPDATE rooms SET status='active',deadline=?,remaining=duration WHERE id=?",
                     (time.time() + r["duration"], rid),
                 )
-                label = "主考官宣布正式开始面试。请主动连接音视频通话。"
+                label = "主考官宣布正式开始面试，开始展示题目并计时。"
             elif action == "pause":
                 active(r)
                 c.execute(

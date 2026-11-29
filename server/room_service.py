@@ -1,10 +1,14 @@
-from flask import g
-from db import get_db
 import json
 import math
-from db import now
-from server.validation import require
 import time
+from datetime import datetime
+
+from flask import g
+
+from db import get_db, now
+from server.scoring import score_summary
+from server.validation import require
+
 
 def room(rid):
     r = get_db().execute("SELECT * FROM rooms WHERE id=?", (rid,)).fetchone()
@@ -30,6 +34,18 @@ def chief(r):
 def active(r):
     require(
         r["status"] == "active" and not r["paused"], "当前不在可作答的面试阶段", 409
+    )
+
+
+def can_connect_media(room, member, now):
+    if not member or member["role"] not in ("candidate", "examiner"):
+        return False
+    if room["status"] == "active":
+        return True
+    return (
+        room["status"] == "waiting" and room["kind"] == "structured"
+        and bool(member["ready"]) and member["device"].get("mode") == "devices"
+        and datetime.fromisoformat(room["scheduled"]).timestamp() <= now
     )
 
 
@@ -59,10 +75,10 @@ def member_candidates(rid):
     )
 
 
-def results(rid):
+def results(rid, viewer):
     out = []
     for c in member_candidates(rid):
-        if g.user["role"] == "candidate" and c["id"] != g.user["id"]:
+        if viewer["role"] == "candidate" and c["id"] != viewer["id"]:
             continue
         rows = (
             get_db()
@@ -77,19 +93,7 @@ def results(rid):
             {
                 "id": c["id"],
                 "name": c["name"],
-                "total": (
-                    round(sum(sum(v) / 6 for v in vals) / len(vals), 2)
-                    if vals
-                    else None
-                ),
-                "dimensions": (
-                    [
-                        round(sum(v[i] for v in vals) / len(vals), 2)
-                        for i in range(6)
-                    ]
-                    if vals
-                    else []
-                ),
+                **score_summary(vals),
                 "comments": [
                     {
                         "examiner": x["examiner"],

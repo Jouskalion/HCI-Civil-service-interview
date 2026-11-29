@@ -18,8 +18,24 @@ export function saveDraft(type, value) {
   } catch {}
 }
 
-export function removeDraft(type) {
+const savesInFlight = new Set();
+
+export async function syncDraft(type, value, send) {
+  const key = draftKey(type);
+  if (savesInFlight.has(key)) throw new Error("正在保存，请稍后再同步新修改");
+  savesInFlight.add(key);
   try {
-    localStorage.removeItem(draftKey(type));
-  } catch {}
+    await send();
+    // Only acknowledge the exact value saved for this user, room and draft.
+    const saved = JSON.stringify(value);
+    try {
+      const current = localStorage.getItem(key);
+      if (current === saved) localStorage.removeItem(key);
+      return current === null || current === saved;
+    } catch {
+      return false;
+    }
+  } finally {
+    savesInFlight.delete(key);
+  }
 }
